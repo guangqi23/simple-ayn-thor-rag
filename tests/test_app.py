@@ -274,6 +274,32 @@ def test_new_data_empties_the_cache(client, monkeypatch):
     assert len(calls) == 2
 
 
-def test_cache_key_depends_on_the_model_and_keeps_numbers_apart():
-    assert cache_key("persona 4", "m") != cache_key("persona 5", "m")
-    assert cache_key("doom", "model-a") != cache_key("doom", "model-b")
+@pytest.mark.parametrize(
+    "first, second, model_calls",
+    [
+        # Same game, device and type: reused.
+        ("how does doom run", "doom performance", 1),
+        ("how does doom run", "how is doom on thor", 1),
+        ("how does doom run", "best settings for doom", 1),
+        ("does doom crash", "any issues with doom", 1),
+        # A different game, device, type or an unknown title: not reused.
+        ("how does doom run", "how does planet coaster 2 run", 2),
+        ("how does doom run on thor max", "how does doom run on thor lite", 2),
+        ("how does doom run", "does doom crash", 2),
+        ("how does doom run", "which emulator for doom", 2),
+        ("how does doom run", "how does doom eternal run", 2),
+        ("how does doom run", "how does doom 3 run", 2),
+        ("how does doom run", "how does doom not run", 2),
+    ],
+)
+def test_which_questions_share_an_answer(client, monkeypatch, first, second, model_calls):
+    calls = counting_model(monkeypatch, ["answer"])
+    assert events(ask(client, first))[-1] == {"type": "done"}
+    assert events(ask(client, second))[-1] == {"type": "done"}
+    assert len(calls) == model_calls == used_today()
+
+
+def test_cache_key_depends_on_the_model():
+    with connect() as conn:
+        assert cache_key(conn, "doom", "model-a") != cache_key(conn, "doom", "model-b")
+        assert cache_key(conn, "persona 4", "m") != cache_key(conn, "persona 5", "m")

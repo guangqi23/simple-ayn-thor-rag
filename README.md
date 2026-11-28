@@ -19,7 +19,7 @@ flowchart LR
     neon[("Neon<br/>Postgres + pgvector")]
     neon -->|known settings| seed
     emuready -->|reports| fetch
-    ingest -->|reports and vectors| neon
+    ingest -->|reports and vectors,<br/>clear answer cache| neon
 ```
 
 ### Answering a question (Render)
@@ -31,18 +31,28 @@ sequenceDiagram
     participant N as Neon
     participant C as Claude API
     V->>A: Question
-    A->>A: Check limits, embed question (MiniLM)
-    A->>N: Find the 3 closest reports
-    N-->>A: Reports and settings
-    A->>C: Instructions, reports and question
-    opt Claude needs the game list
-        C-->>A: Call list_games or find_games
-        A->>N: Run the query
-        N-->>A: Result
-        A->>C: Tool result
+    A->>A: Check per-visitor limit
+    A->>N: Build the cache key (needs the game titles)
+    A->>N: Look up the key in the answer cache
+    alt Found (cache hit)
+        N-->>A: Stored answer and reports
+        A-->>V: Answer, all at once
+    else Not found (cache miss)
+        A->>N: Count it against the daily limit
+        A->>A: Embed the question (MiniLM)
+        A->>N: Find the 3 closest reports
+        N-->>A: Reports and settings
+        A->>C: Instructions, reports and question
+        opt Claude needs the game list
+            C-->>A: Call list_games or find_games
+            A->>N: Run the query
+            N-->>A: Result
+            A->>C: Tool result
+        end
+        C-->>A: Answer, streamed
+        A-->>V: Answer, streamed
+        A->>N: Store the answer under the key, if complete
     end
-    C-->>A: Answer, streamed
-    A-->>V: Answer, streamed
 ```
 
 | RAG step | What happens | Where |
@@ -115,12 +125,48 @@ repositories after 60 days without repository activity.
 
 ## Answer cache
 
-Complete answers are stored in the `answer_cache` table. A repeat of the same
-question (ignoring case, spacing and end punctuation) is served from there,
-without calling the model or counting towards `DAILY_LIMIT`. Refused, cut-off and
-failed answers aren't stored. `ingest.py` empties the table, and changing the
-model or its instructions stops old answers being used. The server log records
-each hit and miss.
+Complete answers are stored in the `answer_cache` table in Neon and shared by all
+visitors. A stored answer is served without calling the model or counting towards
+`DAILY_LIMIT`.
+
+### The cache key
+
+The key is a SHA-256 hash of a **version** and a **subject** (`cache.py`):
+
+```mermaid
+flowchart TD
+    q["Question"] --> find{"Full game title found,<br/>at most one device,<br/>and no unexpected words?"}
+    find -->|yes| match["Subject = game + device + type"]
+    find -->|no| text["Subject = the question text<br/>(case, spacing and end punctuation ignored)"]
+    version["Version = model name +<br/>system instructions"] --> hash["key = SHA-256(version + subject)"]
+    match --> hash
+    text --> hash
+```
+
+| Part | Value |
+|---|---|
+| game | the longest game title in the database that appears in the question, with `VII` and `7` treated as the same |
+| device | `max`, `pro`, `base`, `lite`, or none |
+| type | `problems` (crash, issue, problem), `emulator`, or `general` for everything else, including performance and settings |
+| unexpected words | any word not listed in `cache.py`, such as part of an unknown title or "not" |
+
+| Question | Subject |
+|---|---|
+| how does Doom run | doom, no device, general |
+| best settings for Doom | doom, no device, general (same key as above) |
+| does Doom crash | doom, no device, problems |
+| how does Doom run on Thor Lite | doom, lite, general |
+| how does Doom Eternal run (if that title is not in the database) | the question text |
+
+The question that is answered first decides what the others sharing its key see.
+For example, an answer to "best settings for Doom" is also shown for "how does
+Doom run".
+
+### Storing and clearing
+
+Refused, cut-off, failed and empty answers aren't stored. `ingest.py` empties the
+table in the same transaction that reloads the reports. Changing the model or its
+instructions changes every key. The server log records each hit and miss.
 
 ## Public limits
 

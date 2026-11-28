@@ -104,8 +104,9 @@ def games(system: str | None = None, performance: str | None = None):
 @app.post("/ask")
 def ask(body: Question, request: Request):
     check_ip_limit(request)
-    key = cache_key(body.question, f"{MODEL[LLM_BACKEND]}\n{SYSTEM_PROMPT}")
+    version = f"{MODEL[LLM_BACKEND]}\n{SYSTEM_PROMPT}"
     with connect() as conn:
+        key = cache_key(conn, body.question, version)
         cached = get_cached(conn, key)
         if cached:
             # Costs nothing, so it doesn't count against the daily limit.
