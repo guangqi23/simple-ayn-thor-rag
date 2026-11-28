@@ -2,9 +2,60 @@
 
 Ask questions about how games run on the AYN Thor, answered from user reports.
 
+## How it works
+
+### Daily data update (GitHub Actions)
+
+```mermaid
+flowchart LR
+    emuready["EmuReady API"]
+    subgraph actions["GitHub Actions"]
+        direction LR
+        seed["seed_cache.py<br/>read known settings"]
+        fetch["fetch-reports.mjs<br/>fetch reports"]
+        ingest["ingest.py<br/>embed and load"]
+        seed --> fetch --> ingest
+    end
+    neon[("Neon<br/>Postgres + pgvector")]
+    neon -->|known settings| seed
+    emuready -->|reports| fetch
+    ingest -->|reports and vectors| neon
 ```
-fetch-reports.mjs -> ingest.py -> Neon Postgres + pgvector <- app.py (Render) -> Claude
+
+### Answering a question (Render)
+
+```mermaid
+sequenceDiagram
+    actor V as Visitor
+    participant A as App on Render
+    participant N as Neon
+    participant C as Claude API
+    V->>A: Question
+    A->>A: Check limits, embed question (MiniLM)
+    A->>N: Find the 3 closest reports
+    N-->>A: Reports and settings
+    A->>C: Instructions, reports and question
+    opt Claude needs the game list
+        C-->>A: Call list_games or find_games
+        A->>N: Run the query
+        N-->>A: Result
+        A->>C: Tool result
+    end
+    C-->>A: Answer, streamed
+    A-->>V: Answer, streamed
 ```
+
+| RAG step | What happens | Where |
+|---|---|---|
+| Indexing | Each report becomes text, then a 384-number vector | GitHub Actions to Neon |
+| Retrieval | The question is embedded and compared by cosine similarity | Render and Neon |
+| Augmentation | The 3 closest reports and their settings go into the prompt | Render |
+| Generation | Claude writes the answer | Claude API |
+
+MiniLM (`all-MiniLM-L6-v2`) does the searching and runs inside the job and the
+app. Claude writes the answers and has no direct access to the database: when it
+asks for a tool, the app runs the query and sends back the result. The app also
+keeps its daily question count in Neon. Render deploys the code from GitHub.
 
 ## Local setup (PowerShell)
 
