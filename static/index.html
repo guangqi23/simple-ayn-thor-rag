@@ -28,7 +28,7 @@
 <p id="status" role="status"></p>
 <div id="answer" aria-live="polite"></div>
 <div id="sources" hidden>
-  <h2>Reports used</h2>
+  <h2>Closest reports found</h2>
   <ul id="list"></ul>
 </div>
 <p><small>Answers are AI-generated from user reports on
@@ -152,6 +152,7 @@ $("form").addEventListener("submit", async (submit) => {
     $("status").textContent = "The connection was lost. Try again.";
   }
   $("button").disabled = false;
+  $("question").select();  // so a follow-up game name can be typed straight away
 });
 </script>
 </body>

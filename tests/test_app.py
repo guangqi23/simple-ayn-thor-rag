@@ -1,16 +1,19 @@
 """Runs against a real local Postgres (pgserver). The model call is faked."""
 
 import json
+from types import SimpleNamespace
 
+import anthropic
 import pgserver
 import pytest
 from fastapi.testclient import TestClient
 
 import app as web
 from db import connect
+from generate import stream_claude
 from ingest import ingest
 from load_reports import load_chunks
-from retrieve import list_games, retrieve
+from retrieve import closest_games, list_games, overview, retrieve
 
 
 def report(id, game, system, performance, notes):
@@ -133,3 +136,65 @@ def test_model_errors_are_not_leaked(client, monkeypatch):
 def test_games_endpoint(client):
     games = client.get("/games", params={"performance": "Perfect"}).json()["games"]
     assert games == ["LEGO Jurassic World"]
+
+
+def test_overview_counts_and_filters():
+    with connect() as conn:
+        everything = overview(conn)
+        windows = overview(conn, system="microsoft windows", name_contains="doo")
+    assert (everything["total_reports"], everything["total_games"]) == (3, 3)
+    assert everything["reports_by_system"]["Microsoft Windows"] == 2
+    assert windows["most_reported_games"] == ["Doom"]
+
+
+def test_claude_can_call_list_games(monkeypatch):
+    """A fake Claude asks for the tool, then answers."""
+    call = SimpleNamespace(
+        type="tool_use",
+        id="t1",
+        name="list_games",
+        input={"system": None, "performance": None, "name_contains": None},
+    )
+    replies = [
+        SimpleNamespace(stop_reason="tool_use", content=[call]),
+        SimpleNamespace(stop_reason="end_turn", content=[]),
+    ]
+    sent = []
+
+    class Stream:
+        def __init__(self, **request):
+            sent.append(list(request["messages"]))
+            self.reply = replies[len(sent) - 1]
+            self.text_stream = ["3 games"] if len(sent) == 2 else []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *error):
+            return False
+
+        def get_final_message(self):
+            return self.reply
+
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(stream=Stream)))
+    monkeypatch.setattr(anthropic, "Anthropic", lambda: client)
+
+    assert "".join(stream_claude("what games do you have?")) == "3 games"
+    result = sent[1][-1]["content"][0]
+    assert result["tool_use_id"] == "t1"
+    assert json.loads(result["content"])["total_games"] == 3
+
+
+@pytest.mark.parametrize(
+    "typed, first",
+    [("lego", "LEGO Jurassic World"), ("planet coster", "Planet Coaster 2"), ("DOOM", "Doom")],
+)
+def test_closest_games_handles_partial_names_and_typos(typed, first):
+    with connect() as conn:
+        assert closest_games(conn, typed)[0] == first
+
+
+def test_closest_games_returns_nothing_for_nonsense():
+    with connect() as conn:
+        assert closest_games(conn, "qqqq zzzz") == []
+        assert closest_games(conn, "???") == []
