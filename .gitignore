@@ -1,0 +1,9 @@
+.env
+.venv*/
+__pycache__/
+.pytest_cache/
+# Report data stays out of git: it is fetched, then loaded into the database.
+data/
+ayn-thor-*.json
+*.jsonl
+embeddings.npy

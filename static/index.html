@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AYN Thor Game Reports</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 0 auto; padding: 2rem 1rem; }
+  form { display: flex; gap: .5rem; }
+  input { flex: 1; min-width: 0; font: inherit; padding: .5rem; }
+  button { font: inherit; padding: .5rem 1rem; }
+  .table { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #8886; padding: .3rem .6rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+  th { background: #8882; }
+  small { opacity: .7; }
+</style>
+</head>
+<body>
+<h1>AYN Thor Game Reports</h1>
+<p>Ask how a game runs on the AYN Thor.</p>
+<form id="form">
+  <input id="question" required minlength="3" maxlength="500" aria-label="Your question"
+         placeholder="How does LEGO Jurassic World run?">
+  <button id="button">Ask</button>
+</form>
+<p id="status" role="status"></p>
+<div id="answer" aria-live="polite"></div>
+<div id="sources" hidden>
+  <h2>Reports used</h2>
+  <ul id="list"></ul>
+</div>
+<p><small>Answers are AI-generated from user reports on
+<a href="https://www.emuready.com">EmuReady</a> and can be wrong. Your question is sent
+to the AI provider, so don't include personal information.</small></p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// Text from reports and the model is only ever inserted as text, never as HTML.
+function element(tag, text = "") {
+  const node = document.createElement(tag);
+  // The only inline formatting supported is **bold**.
+  text.split(/\*\*(.+?)\*\*/).forEach((part, index) => {
+    if (part) node.append(index % 2 ? element("strong", part) : part);
+  });
+  return node;
+}
+
+const cells = (line) => line.trim().replace(/^\||\|$/g, "")
+  .split(/(?<!\\)\|/).map((cell) => cell.trim().replaceAll("\\|", "|"));
+
+// A small Markdown renderer for what the model is asked to write.
+function render(markdown) {
+  const blocks = [];
+  let table = null;
+  let list = null;
+  for (const line of markdown.split("\n").map((text) => text.trim())) {
+    if (line.startsWith("|")) {
+      list = null;
+      if (/^[|:\- ]+$/.test(line)) continue;  // the line under the header row
+      const header = !table;
+      if (header) {
+        table = element("table");
+        const wrapper = element("div");
+        wrapper.className = "table";
+        wrapper.append(table);
+        blocks.push(wrapper);
+      }
+      let values = cells(line);
+      // Some setting values contain "|". If one wasn't escaped, rejoin it.
+      const columns = header ? values.length : table.rows[0].cells.length;
+      if (values.length > columns) {
+        values = [...values.slice(0, columns - 1), values.slice(columns - 1).join("|")];
+      }
+      table.insertRow().append(...values.map((v) => element(header ? "th" : "td", v)));
+      continue;
+    }
+    table = null;
+    if (line.startsWith("- ")) {
+      if (!list) blocks.push(list = element("ul"));
+      list.append(element("li", line.slice(2)));
+      continue;
+    }
+    list = null;
+    const heading = line.match(/^#+ +(.*)/);
+    if (heading) blocks.push(element("h3", heading[1]));
+    else if (line) blocks.push(element("p", line));
+  }
+  $("answer").replaceChildren(...blocks);
+}
+
+let answer = "";
+
+function handle(event) {
+  if (event.type === "reports") {
+    $("list").replaceChildren(...event.reports.map((report) => {
+      const item = document.createElement("li");
+      item.textContent = `${report.game} (${report.performance})`;
+      return item;
+    }));
+    $("sources").hidden = false;
+  } else if (event.type === "text") {
+    $("status").textContent = "";
+    answer += event.text;
+    render(answer);
+  } else if (event.type === "error") {
+    $("status").textContent = event.message;
+  }
+  return event.type === "done" || event.type === "error";
+}
+
+async function ask(question) {
+  const response = await fetch("/ask", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    $("status").textContent = typeof body.detail === "string"
+      ? body.detail : "Something went wrong. Try again.";
+    return;
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let finished = false;
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();  // the last piece may be an incomplete line
+    for (const line of lines) {
+      if (line) finished = handle(JSON.parse(line)) || finished;
+    }
+  }
+  if (!finished) throw new Error("stream ended early");
+}
+
+$("form").addEventListener("submit", async (submit) => {
+  submit.preventDefault();
+  $("button").disabled = true;
+  answer = "";
+  render(answer);
+  $("sources").hidden = true;
+  $("status").textContent = "Thinking…";
+  try {
+    await ask($("question").value);
+  } catch {
+    $("status").textContent = "The connection was lost. Try again.";
+  }
+  $("button").disabled = false;
+});
+</script>
+</body>
+</html>
