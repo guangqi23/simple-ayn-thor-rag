@@ -24,6 +24,8 @@ def ingest(conn, chunks):
     vectors = embed([report_to_text(r) for r in reports])
     with conn.transaction():
         conn.execute("DELETE FROM reports")
+        # Stored answers describe the old data.
+        conn.execute("DELETE FROM answer_cache")
         with conn.cursor() as cursor:
             cursor.executemany(
                 "INSERT INTO reports VALUES (%s, %s, %s, %s, %s, %s)",

@@ -9,8 +9,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import app as web
+from cache import cache_key
 from db import connect
-from generate import stream_claude
+from generate import Incomplete, stream_claude
 from ingest import ingest
 from load_reports import load_chunks
 from retrieve import closest_games, list_games, overview, retrieve
@@ -50,6 +51,7 @@ def database(tmp_path_factory):
 def client(monkeypatch):
     with connect() as conn:
         conn.execute("DELETE FROM daily_usage")
+        conn.execute("DELETE FROM answer_cache")
     web.recent_requests.clear()
     monkeypatch.setitem(web.BACKENDS, "claude", lambda prompt: iter(["fake ", "answer"]))
     monkeypatch.setattr(web, "LLM_BACKEND", "claude")
@@ -116,7 +118,7 @@ def test_daily_limit_applies_to_everyone(client, monkeypatch):
     monkeypatch.setattr(web, "DAILY_LIMIT", 2)
     codes = [
         client.post(
-            "/ask", json={"question": "doom?"}, headers={"x-forwarded-for": f"10.0.0.{i}"}
+            "/ask", json={"question": f"doom {i}?"}, headers={"x-forwarded-for": f"10.0.0.{i}"}
         ).status_code
         for i in range(3)
     ]
@@ -208,3 +210,70 @@ def test_seed_cache_writes_stored_settings(tmp_path):
     entries = [json.loads(line) for line in path.read_text().splitlines() if line]
     assert {e["id"] for e in entries} == {"1", "2", "3"}
     assert entries[0]["settings"][0]["name"] == "emulator_version"
+
+
+def counting_model(monkeypatch, pieces):
+    calls = []
+
+    def model(prompt):
+        calls.append(prompt)
+        yield from pieces
+
+    monkeypatch.setitem(web.BACKENDS, "claude", model)
+    return calls
+
+
+def used_today():
+    with connect() as conn:
+        return conn.execute("SELECT coalesce(sum(requests), 0) FROM daily_usage").fetchone()[0]
+
+
+def test_repeat_question_is_served_from_cache(client, monkeypatch):
+    calls = counting_model(monkeypatch, ["stored ", "answer"])
+    first = events(ask(client, "How does Doom run?"))
+    second = events(ask(client, "  how does   DOOM run "))
+    assert len(calls) == 1 and used_today() == 1
+    assert second[0] == first[0]
+    assert second[1] == {"type": "text", "text": "stored answer"}
+    assert second[-1] == {"type": "done"}
+
+
+def test_cached_answers_still_work_after_the_daily_limit(client, monkeypatch):
+    monkeypatch.setattr(web, "DAILY_LIMIT", 1)
+    assert ask(client, "doom one").status_code == 200
+    assert ask(client, "doom one").status_code == 200
+    assert ask(client, "doom two").status_code == 429
+
+
+@pytest.mark.parametrize("pieces", [["half", Incomplete(" (cut off)")], [""]])
+def test_incomplete_answers_are_not_cached(client, monkeypatch, pieces):
+    calls = counting_model(monkeypatch, pieces)
+    ask(client)
+    ask(client)
+    assert len(calls) == 2
+
+
+def test_failed_answers_are_not_cached(client, monkeypatch):
+    def fail(prompt):
+        yield "partial"
+        raise RuntimeError("boom")
+
+    monkeypatch.setitem(web.BACKENDS, "claude", fail)
+    ask(client)
+    calls = counting_model(monkeypatch, ["good"])
+    ask(client)
+    assert len(calls) == 1
+
+
+def test_new_data_empties_the_cache(client, monkeypatch):
+    calls = counting_model(monkeypatch, ["answer"])
+    ask(client)
+    with connect() as conn:
+        ingest(conn, [{"report": r} for r in REPORTS])
+    ask(client)
+    assert len(calls) == 2
+
+
+def test_cache_key_depends_on_the_model_and_keeps_numbers_apart():
+    assert cache_key("persona 4", "m") != cache_key("persona 5", "m")
+    assert cache_key("doom", "model-a") != cache_key("doom", "model-b")

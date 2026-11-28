@@ -12,9 +12,17 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from cache import cache_key, get_cached, save_answer
 from db import connect, create_schema  # also loads .env
 from embed_reports import get_model
-from generate import BACKENDS, build_prompt
+from generate import (
+    BACKENDS,
+    CLAUDE_MODEL,
+    OLLAMA_MODEL,
+    SYSTEM_PROMPT,
+    Incomplete,
+    build_prompt,
+)
 from retrieve import list_games, retrieve
 
 LLM_BACKEND = os.environ.get("LLM_BACKEND", "claude")
@@ -22,7 +30,10 @@ LLM_BACKEND = os.environ.get("LLM_BACKEND", "claude")
 DAILY_LIMIT = int(os.environ.get("DAILY_LIMIT", "50"))
 PER_IP_PER_MINUTE = int(os.environ.get("PER_IP_PER_MINUTE", "5"))
 
-log = logging.getLogger("thor-rag")
+MODEL = {"claude": CLAUDE_MODEL, "ollama": OLLAMA_MODEL}
+
+# Uvicorn's logger, so that info messages show up in the server log.
+log = logging.getLogger("uvicorn.error")
 PAGE = Path(__file__).parent / "static" / "index.html"
 recent_requests = defaultdict(deque)
 
@@ -93,31 +104,50 @@ def games(system: str | None = None, performance: str | None = None):
 @app.post("/ask")
 def ask(body: Question, request: Request):
     check_ip_limit(request)
+    key = cache_key(body.question, f"{MODEL[LLM_BACKEND]}\n{SYSTEM_PROMPT}")
     with connect() as conn:
+        cached = get_cached(conn, key)
+        if cached:
+            # Costs nothing, so it doesn't count against the daily limit.
+            log.info("answer cache hit")
+            answer, reports = cached
+            return stream_response(cached_events(answer, reports))
+        log.info("answer cache miss")
         use_daily_quota(conn)
         results = retrieve(conn, body.question)
+    return stream_response(answer_events(key, body.question, results))
+
+
+def stream_response(events):
     return StreamingResponse(
-        answer_events(body.question, results),
+        events,
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
-def answer_events(question, results):
-    """One JSON object per line: the reports used, then the answer in pieces."""
+def line(**event):
+    """Events are sent as one JSON object per line."""
+    return json.dumps(event) + "\n"
 
-    def line(**event):
-        return json.dumps(event) + "\n"
 
-    yield line(
-        type="reports",
-        reports=[
-            {"game": r["game"], "performance": r["performance"], "score": round(s, 3)}
-            for s, r in results
-        ],
-    )
+def cached_events(answer, reports):
+    yield line(type="reports", reports=reports)
+    yield line(type="text", text=answer)
+    yield line(type="done")
+
+
+def answer_events(key, question, results):
+    """The reports used, then the answer in pieces. Complete answers are stored."""
+    reports = [
+        {"game": r["game"], "performance": r["performance"], "score": round(s, 3)}
+        for s, r in results
+    ]
+    yield line(type="reports", reports=reports)
+    pieces = []
     try:
         for piece in BACKENDS[LLM_BACKEND](build_prompt(question, results)):
+            pieces.append(piece)
             yield line(type="text", text=piece)
     except Exception:
         # The response has already started, so report the failure as an event.
@@ -125,4 +155,13 @@ def answer_events(question, results):
         log.exception("model request failed")
         yield line(type="error", message="The model could not answer. Try again later.")
         return
+
+    answer = "".join(pieces)
+    if answer.strip() and not any(isinstance(p, Incomplete) for p in pieces):
+        try:
+            with connect() as conn:
+                save_answer(conn, key, answer, reports)
+        except Exception:
+            # The visitor already has the answer, so only note the failure.
+            log.exception("could not cache the answer")
     yield line(type="done")

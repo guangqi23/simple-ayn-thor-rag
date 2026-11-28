@@ -113,6 +113,15 @@ repositories after 60 days without repository activity.
 | `GET /games?system=&performance=` | Game names, exact-match filters |
 | `GET /health` | Health check |
 
+## Answer cache
+
+Complete answers are stored in the `answer_cache` table. A repeat of the same
+question (ignoring case, spacing and end punctuation) is served from there,
+without calling the model or counting towards `DAILY_LIMIT`. Refused, cut-off and
+failed answers aren't stored. `ingest.py` empties the table, and changing the
+model or its instructions stops old answers being used. The server log records
+each hit and miss.
+
 ## Public limits
 
 | Variable | Default | Meaning |

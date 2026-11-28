@@ -22,6 +22,11 @@ SCHEMA = [
         day date PRIMARY KEY,
         requests integer NOT NULL
     )""",
+    """CREATE TABLE IF NOT EXISTS answer_cache (
+        key text PRIMARY KEY,
+        answer text NOT NULL,
+        reports jsonb NOT NULL
+    )""",
 ]
 
 

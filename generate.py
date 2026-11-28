@@ -98,6 +98,10 @@ FIND_GAMES_TOOL = {
 MAX_ROUNDS = 3
 
 
+class Incomplete(str):
+    """A notice that the answer was refused or cut off, so it must not be cached."""
+
+
 def run_tool(name, arguments):
     with connect() as conn:
         if name == "find_games":
@@ -128,10 +132,10 @@ def stream_claude(prompt):
             message = stream.get_final_message()
 
         if message.stop_reason == "refusal":
-            yield "\nClaude declined to answer this question."
+            yield Incomplete("\nClaude declined to answer this question.")
             return
         if message.stop_reason == "max_tokens":
-            yield "\n(The answer was cut off at the length limit.)"
+            yield Incomplete("\n(The answer was cut off at the length limit.)")
             return
         if message.stop_reason != "tool_use":
             return
@@ -151,7 +155,7 @@ def stream_claude(prompt):
                 ],
             }
         )
-    yield "\nI couldn't finish that one. Try a more specific question."
+    yield Incomplete("\nI couldn't finish that one. Try a more specific question.")
 
 
 def stream_ollama(prompt):
@@ -168,6 +172,8 @@ def stream_ollama(prompt):
         stream=True,
     ):
         yield part.message.content or ""
+        if part.done_reason == "length":
+            yield Incomplete("\n(The answer was cut off at the length limit.)")
 
 
 BACKENDS = {"claude": stream_claude, "ollama": stream_ollama}
