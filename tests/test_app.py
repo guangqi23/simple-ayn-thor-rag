@@ -14,6 +14,7 @@ from generate import stream_claude
 from ingest import ingest
 from load_reports import load_chunks
 from retrieve import closest_games, list_games, overview, retrieve
+from seed_cache import seed_cache
 
 
 def report(id, game, system, performance, notes):
@@ -198,3 +199,12 @@ def test_closest_games_returns_nothing_for_nonsense():
     with connect() as conn:
         assert closest_games(conn, "qqqq zzzz") == []
         assert closest_games(conn, "???") == []
+
+
+def test_seed_cache_writes_stored_settings(tmp_path):
+    path = tmp_path / "data" / "cache.jsonl"
+    with connect() as conn:
+        assert seed_cache(conn, path) == 3
+    entries = [json.loads(line) for line in path.read_text().splitlines() if line]
+    assert {e["id"] for e in entries} == {"1", "2", "3"}
+    assert entries[0]["settings"][0]["name"] == "emulator_version"

@@ -30,10 +30,16 @@ Output goes to `data/`. Fetching settings is slow (about 2 s per report, over an
 hour the first time). Progress is kept in `data/*-settings.jsonl`, so later runs
 only fetch settings for new reports. Edits to an old report's settings are missed.
 
-For a scheduled job: run the two commands with `DATABASE_URL` set as a secret,
-and keep `data/*-settings.jsonl` between runs (for example with `actions/cache`),
-or every run fetches everything again. `ingest.py` stops without changing the
-database if the data has no settings or less than half as many reports.
+### Daily refresh
+
+`.github/workflows/refresh.yml` runs once a day on GitHub Actions: it takes the
+known settings from the database, fetches reports, and reloads the database.
+Add `DATABASE_URL` under **Settings > Secrets and variables > Actions**, then
+test it with **Actions > Refresh reports > Run workflow**.
+
+`ingest.py` stops without changing the database if the data has no settings or
+less than half as many reports. GitHub turns off scheduled workflows in public
+repositories after 60 days without repository activity.
 
 ## Deploy
 
