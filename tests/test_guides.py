@@ -3,9 +3,11 @@
 import pgserver
 import pytest
 
-from db import connect
+from db import connect, create_schema
+from generate import build_prompt
 from ingest_guides import ingest_guides
 from parse_guides import MAX_CHARS, MIN_CHARS, parse_guide
+from retrieve import retrieve_all
 
 FILLER = "This sentence pads the section out. " * 12
 
@@ -90,3 +92,15 @@ def test_bad_loads_keep_the_old_chunks(database, bad):
         with pytest.raises(ValueError):
             ingest_guides(conn, bad)
         assert count(conn) == len(chunks())
+
+
+def test_question_gets_guide_sections_in_the_prompt(database):
+    with connect() as conn:
+        create_schema(conn)
+        ingest_guides(conn, chunks())
+        reports, guides = retrieve_all(conn, "which emulator for PS2?")
+    assert reports == [] and len(guides) == 3
+    prompt = build_prompt("which emulator for PS2?", reports, guides)
+    assert '<guide url="https://example.com/guide/#' in prompt
+    assert "Use Alpha." in prompt
+    assert prompt.endswith("Question: which emulator for PS2?")

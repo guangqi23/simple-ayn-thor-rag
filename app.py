@@ -23,7 +23,7 @@ from generate import (
     Incomplete,
     build_prompt,
 )
-from retrieve import list_games, retrieve
+from retrieve import list_games, retrieve_all
 
 LLM_BACKEND = os.environ.get("LLM_BACKEND", "claude")
 # The daily cap is what bounds your bill: it covers all visitors together.
@@ -115,8 +115,8 @@ def ask(body: Question, request: Request):
             return stream_response(cached_events(answer, reports))
         log.info("answer cache miss")
         use_daily_quota(conn)
-        results = retrieve(conn, body.question)
-    return stream_response(answer_events(key, body.question, results))
+        results, guides = retrieve_all(conn, body.question)
+    return stream_response(answer_events(key, body.question, results, guides))
 
 
 def stream_response(events):
@@ -138,7 +138,7 @@ def cached_events(answer, reports):
     yield line(type="done")
 
 
-def answer_events(key, question, results):
+def answer_events(key, question, results, guides):
     """The reports used, then the answer in pieces. Complete answers are stored."""
     reports = [
         {"game": r["game"], "performance": r["performance"], "score": round(s, 3)}
@@ -147,7 +147,7 @@ def answer_events(key, question, results):
     yield line(type="reports", reports=reports)
     pieces = []
     try:
-        for piece in BACKENDS[LLM_BACKEND](build_prompt(question, results)):
+        for piece in BACKENDS[LLM_BACKEND](build_prompt(question, results, guides)):
             pieces.append(piece)
             yield line(type="text", text=piece)
     except Exception:

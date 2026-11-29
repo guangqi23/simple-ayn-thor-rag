@@ -9,10 +9,10 @@ from db import connect
 from embed_reports import embed, report_to_text
 
 
-def retrieve(conn, question, top_k=3):
+def retrieve(conn, question, top_k=3, vector=None):
     """Return the top_k (cosine similarity, report) pairs closest to the question."""
     register_vector(conn)
-    query = embed([question])[0]
+    query = embed([question])[0] if vector is None else vector
     # <=> is pgvector's cosine distance, so similarity is 1 minus it.
     rows = conn.execute(
         "SELECT 1 - (embedding <=> %s), report FROM reports "
@@ -20,6 +20,25 @@ def retrieve(conn, question, top_k=3):
         (query, query, top_k),
     ).fetchall()
     return [(float(score), report) for score, report in rows]
+
+
+def retrieve_guides(conn, question, top_k=3, vector=None):
+    """Return the top_k (url, content) guide sections closest to the question."""
+    register_vector(conn)
+    query = embed([question])[0] if vector is None else vector
+    return conn.execute(
+        "SELECT url, content FROM guide_chunks ORDER BY embedding <=> %s LIMIT %s",
+        (query, top_k),
+    ).fetchall()
+
+
+def retrieve_all(conn, question):
+    """Return (reports, guide sections), embedding the question only once."""
+    vector = embed([question])[0]
+    return (
+        retrieve(conn, question, vector=vector),
+        retrieve_guides(conn, question, vector=vector),
+    )
 
 
 def list_games(conn, system=None, performance=None):
